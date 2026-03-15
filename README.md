@@ -15,6 +15,8 @@ dataset (~240 MB, 1M+ rows), converts it to Parquet, cleans it, and loads it int
 
 ## Architecture
 
+![Data flow](./Data_Flow.png)
+
 ```
 [LAPD Open Data API]
         │
