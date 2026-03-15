@@ -1,0 +1,41 @@
+services:
+
+  # ── PostgreSQL ──────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:18-alpine
+    container_name: la_crime_postgres
+    environment:
+      POSTGRES_DB: la_crimes
+      POSTGRES_USER: pipeline_user
+      POSTGRES_PASSWORD: pipeline_pass
+    ports:
+      - "5433:5432" # expose for pgcli access from the host
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./sql/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U pipeline_user -d la_crimes" ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ── Pipeline ────────────────────────────────────────────────────────────────
+  pipeline:
+    build: .
+    container_name: la_crime_pipeline
+    depends_on:
+      postgres:
+        condition: service_healthy # wait for Postgres to accept connections
+    environment:
+      DB_HOST: postgres # Docker service name resolves via internal DNS
+      DB_PORT: "5432"
+      DB_NAME: la_crimes
+      DB_USER: pipeline_user
+      DB_PASSWORD: pipeline_pass
+      DATA_URL: "https://data.lacity.org/api/views/2nrs-mtv8/rows.csv?accessType=DOWNLOAD"
+    volumes:
+      - ./data:/app/data # persist raw + processed parquet on the host
+      - ./logs:/app/logs # persist logs on the host
+
+volumes:
+  postgres_data:
