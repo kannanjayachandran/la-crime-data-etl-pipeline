@@ -1,13 +1,11 @@
 # LA Crime Data Pipeline
 
-An ETL pipeline that downloads the [LAPD Crime Data (2020–Present)](https://data.lacity.org/Public-Safety/Crime-Data-from-2020-to-Present/2nrs-mtv8)
-dataset (~240 MB, 1M+ rows), converts it to Parquet, cleans it, and loads it into PostgreSQL.
+An ETL pipeline that **downloads** the [LAPD Crime Data (2020–Present)](https://data.lacity.org/Public-Safety/Crime-Data-from-2020-to-Present/2nrs-mtv8) dataset (**CSV**, **1M+** rows), **converts** it to **Parquet** format, **cleans** it, and **loads** it into **PostgreSQL** database.
 
 **Key properties**
 
-- Streaming download
-- Chunked processing 
-- Arrow-native types 
+- Streaming download and Chunked processing
+- Apache Arrow-native types 
 - `psycopg3` `COPY` for bulk loading  
 - `staging` → `production` promotion pattern for safe, idempotent re-runs.
 
@@ -17,46 +15,18 @@ dataset (~240 MB, 1M+ rows), converts it to Parquet, cleans it, and loads it int
 
 ![Data flow](./Data_Flow.png)
 
-```
-[LAPD Open Data API]
-        │
-        ▼ stream download (512 KB chunks)
-  data/raw/la_crime.csv           ← cached; skipped on re-runs
-        │
-        ▼ pd.read_csv (C engine, chunksize, ArrowDtype)
-  data/staging/part_000.parquet
-  data/staging/part_001.parquet   ← 6 partitions (~170 K rows each)
-         ...
-        │
-        ▼ rename + date parse + vict_age null + dedup
-  data/staging/crimes_clean.parquet   ← 1,004,894 rows
-        │
-        ▼ PyArrow iter_batches → psycopg3 COPY
-  ┌─────────────────────┐
-  │  stg_la_crime_data  │  ← no constraints, fast COPY target
-  └──────────┬──────────┘
-             │  INSERT INTO ... SELECT ... ON CONFLICT (dr_no) DO NOTHING
-  ┌──────────▼──────────┐
-  │    la_crime_data    │  ← PRIMARY KEY, indexes, query-facing
-  └─────────────────────┘
-             │
-             ▼ TRUNCATE stg_la_crime_data (always, even on failure)
-```
-
 ---
 
 ## Stack
 
 | Tool | Version | Purpose |
 |---|---|---|
-| Python | 3.13 | Runtime |
 | pandas | 3.x | DataFrame processing |
 | PyArrow | 23.x | Arrow-native dtypes; Parquet read/write |
 | psycopg3 | 3.x | PostgreSQL driver; COPY protocol for bulk load |
 | UV | latest | Dependency management and virtual env |
 | Docker + Compose | — | Containerised runtime |
 | PostgreSQL | 18 | Database |
-| pgcli | dev only | Interactive Postgres CLI |
 
 ---
 
@@ -70,7 +40,12 @@ cd la-crime-data-etl-pipeline
 # 2. Create host-side data and log directories
 mkdir -p data/raw data/processed logs
 
-# 3. Build the pipeline image and start everything
+# 3.  set up env file
+cp .env.example .env
+
+# 4. Update the `DB_PASS` in `.env` with a secure password
+
+# 5. Build the pipeline image and start everything
 docker compose up --build
 ```
 
@@ -88,9 +63,10 @@ docker compose logs -f pipeline
 
 ## Connecting to the Database
 
-The host port is mapped to **5433** to avoid conflicts with any local Postgres instance.
+The host port is mapped to **5433** (to avoid conflicts with any local Postgres instance).
 
 ```bash
+# Make sure pgcli is installed in your host machine
 # From your host machine
 pgcli -h localhost -p 5433 -U pipeline_user -d la_crimes
 
@@ -98,7 +74,7 @@ pgcli -h localhost -p 5433 -U pipeline_user -d la_crimes
 docker exec -it la_crime_postgres psql -U pipeline_user -d la_crimes
 ```
 
-Password: `pipeline_pass`
+### Check the database
 
 ```sql
 -- Sanity check
@@ -165,26 +141,15 @@ la-crime-data-etl-pipeline/
 
 ### Why `engine='c'` with `dtype_backend='pyarrow'`?
 
-`pd.read_csv(engine='pyarrow')` uses PyArrow's CSV reader, which does not support
-`chunksize` — it reads the entire file into memory. The C engine supports chunked
-iteration. `dtype_backend='pyarrow'` is independent of the engine choice: it tells
-pandas to use Arrow-backed arrays for every column, which gives zero-copy Parquet
-writes downstream.
+`pd.read_csv(engine='pyarrow')` does not support `chunksize` and loads the entire file into memory. The C engine supports chunked reads. `dtype_backend='pyarrow'` is independent of the engine and ensures Arrow-backed columns, enabling efficient (zero-copy) Parquet writes.
 
 ### Why are date columns read as strings in extract?
 
-`parse_dates` is soft-deprecated in pandas 2.x+ and behaves inconsistently with
-the PyArrow backend. Date columns (`Date Rptd`, `DATE OCC`) are read as UTF-8
-strings in extract and converted with `pd.to_datetime()` in transform — one
-explicit, testable conversion point rather than implicit parser magic.
+`parse_dates` is soft-deprecated in pandas 2.x+ and unreliable with the PyArrow backend. Date columns (`Date Rptd`, `DATE OCC`) are read as strings during extract and explicitly converted using `pd.to_datetime()` in transform, ensuring a single, controlled conversion step.
 
 ### Why staging → production instead of direct COPY?
 
-A direct COPY into production holds the table in a partial state if the load
-fails halfway. The staging pattern keeps production untouched until all rows
-are safely loaded, then promotes in a single atomic `INSERT ... SELECT`.
-The staging table is always truncated afterward (in a `finally` block) so the
-next run starts clean regardless of whether promotion succeeded or failed.
+Direct `COPY` can leave production in a partial state if it fails mid-load. Using a staging table isolates the load, and data is promoted via atomic `INSERT ... SELECT`. The staging table is truncated in a `finally` block, ensuring a clean state for subsequent runs.
 
 ---
 
